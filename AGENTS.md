@@ -26,7 +26,9 @@ Draft PR description, commits, checks and review comments before editing.
 - `pnpm exec vitest run`
 - Manual verification in Obsidian when a change has a runtime UI surface
 
-`./init.sh` runs install, lint, test and build.
+`./init.sh` only prepares a checkout or worktree (dependencies) and verifies nothing. `./init.sh --verify`
+runs the manifest, lint and type checks; `./init.sh --full` also runs the tests with coverage and the build, and is
+required before a PR is ready. Real-provider E2E stays separate: `docs/testing/real-provider-e2e.md`.
 
 The PR records each check as PASS, FAIL, SKIP or NOT RUN (with the reason). Never call a failure
 pre-existing without reproducing it on the base branch.
