@@ -26,8 +26,11 @@ export default defineConfig({
         // in CI that reads as a hang. verbose prints each test as it
         // completes, so progress is visible while it's still running.
         reporters: ['verbose'],
-        // Provisioning spins up one container per provider; running suites in
-        // parallel workers would multiply that for no benefit at this scale.
+        // Within one vitest process, suites share one provisioned branch and
+        // one $E2E_WORKDIR/repo git clone, so intra-process file parallelism
+        // would contend on branch HEAD and git lock files. Cross-suite
+        // parallelism is done via `scripts/run-e2e.sh --shard <index>/<total>`,
+        // where each shard gets its own branch namespace and workdir.
         fileParallelism: false,
     },
 });

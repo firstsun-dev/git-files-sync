@@ -105,22 +105,25 @@ algorithm can never drift between them.
 PR runs:
 
 ```
-e2e/pr/<pr-number>/<provider>/run-<run-id>-<run-attempt>
+e2e/pr/<pr-number>/<provider>/run-<run-id>-<run-attempt>[-shard-<shard>]
 ```
 
 Branch-only runs (`push` to a non-PR branch, `workflow_dispatch`, `schedule`):
 
 ```
-e2e/branch/<sanitized-source-branch>-<short-hash>/<provider>/run-<run-id>-<run-attempt>
+e2e/branch/<sanitized-source-branch>-<short-hash>/<provider>/run-<run-id>-<run-attempt>[-shard-<shard>]
 ```
 
 The short hash (first 8 hex chars of a SHA-256 of the *original* branch name) exists so two
 differently-slashed branch names that sanitize to the same string — `feature/foo-bar` and
 `feature-foo/bar` both sanitize to `feature-foo-bar` — still get distinct identities and can never
-collide. `run-<run-id>-<run-attempt>` (from `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT`, or a
-`local-<epoch>-<pid>` fallback outside CI) means a repeated push, a workflow rerun, and every
-provider-matrix leg each get their own branch — nothing is ever reused across runs, and a previous
-killed run's branch is simply never touched by the next one.
+collide. `run-<run-id>-<run-attempt>[-shard-<shard>]` (from `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT`
+and optional `E2E_SHARD`, or a `local-<epoch>-<pid>` fallback outside CI) means a repeated push,
+a workflow rerun, every provider-matrix leg, and every parallel GitHub shard (`1/2`, `2/2`) each
+get their own branch — nothing is ever reused across runs, and a previous killed run's branch is
+simply never touched by the next one. Because shard branches still live under the same
+`e2e/pr/<pr-number>/` and `e2e/branch/<id>/` prefixes, Layer-2 namespace cleanup and Layer-3
+janitor sweeps clean them up automatically.
 
 ### Concurrency and cancellation
 
@@ -191,10 +194,10 @@ however it got there, can never contaminate a current run's state.
 ### Workspace isolation
 
 `provider-e2e` runs on a persistent self-hosted fleet, so `E2E_WORKDIR` is pinned per
-run/attempt/provider rather than relying on a fresh filesystem or a shared `/tmp` path:
+run/attempt/provider/shard rather than relying on a fresh filesystem or a shared `/tmp` path:
 
 ```
-$RUNNER_TEMP/git-files-sync-e2e/<run-id>/<run-attempt>/<provider>/
+$RUNNER_TEMP/git-files-sync-e2e/<run-id>/<run-attempt>/<provider>/<shard-id>/
 ```
 
 set once near the start of each E2E job so every later process shares it, and a
@@ -246,11 +249,13 @@ validation waiting on E2E:
 
 - `CI / Lint` — `eslint .`
 - `CI / Unit Test (Node 22|24)` — `vitest run --coverage`, matrix `fail-fast: false`
-- `CI / Build` — `tsc -noEmit` + Obsidian 1.11.0 compat typecheck + esbuild; uploads
-  `main.js`/`manifest.json`/`styles.css` as an artifact for ad-hoc PR install (non-main branches
-  only)
+- `CI / Build` — `tsc -noEmit` + Obsidian 1.11.0 compat typecheck + esbuild (the single canonical
+  build in CI); uploads `main.js`/`manifest.json`/`styles.css` as an artifact reused both for
+  ad-hoc PR install (non-main) and by `Release / Package`
 - `CI / Provider E2E / gitea` — disposable Gitea on `ubuntu-latest`
-- `CI / Provider E2E / <provider>` — the credentialed GitHub/GitLab matrix below
+- `CI / Provider E2E / <label>` — the credentialed self-hosted matrix (`github (1/2)`,
+  `github (2/2)`, `gitlab`), with GitHub suites split across two parallel shards using independent
+  branch namespaces
 
 The E2E jobs are separated by trust boundary. Gitea runs on a fresh GitHub-hosted VM with only
 `contents: read`; it is safe for fork PRs because it receives no repository secrets and cannot
@@ -260,10 +265,11 @@ and its job-level condition rejects fork PRs before runner allocation. Both depe
 `src/logic/source-control/**`, `e2e-tests/**`, `vitest.e2e.config.ts`, `scripts/e2e-suites.txt`,
 `scripts/e2e-harness.sh`, `scripts/e2e-namespace.sh`, etc. —
 computed by the `CI / Detect Changes` job, since GitHub Actions' own `on.*.paths` would gate the
-*entire* workflow file, including the always-must-run validation/release jobs). It always runs in
-full on `workflow_dispatch`, `schedule` (weekly, Monday 06:00 UTC, for API-drift detection), and
-pushes to `main`. The whole workflow shares one `concurrency` group per branch (see "Isolation model"
-above), and each E2E job additionally uses a run/attempt/provider-scoped workdir.
+*entire* workflow file, including the always-must-run validation/release jobs) on both PRs and
+pushes to `main`/`master`, so docs/i18n/harness-only pushes skip real-provider E2E. It still runs
+unconditionally on `workflow_dispatch` and `schedule` (weekly, Monday 06:00 UTC, for API-drift
+detection). The whole workflow shares one `concurrency` group per branch (see "Isolation model"
+above), and each E2E job additionally uses a run/attempt/provider/shard-scoped workdir.
 
 Two more workflows round out the isolation model's other cleanup layers — see "Isolation model"
 above for what each does and why:

@@ -7,8 +7,8 @@
 # several drifting apart. See docs/testing/real-provider-e2e.md.
 #
 # Namespace layout:
-#   e2e/pr/<pr-number>/<provider>/run-<run-id>-<run-attempt>
-#   e2e/branch/<sanitized-source-branch>-<short-hash>/<provider>/run-<run-id>-<run-attempt>
+#   e2e/pr/<pr-number>/<provider>/run-<run-id>-<run-attempt>[-shard-<shard>]
+#   e2e/branch/<sanitized-source-branch>-<short-hash>/<provider>/run-<run-id>-<run-attempt>[-shard-<shard>]
 #
 # Git branch names remain the lifecycle source of truth -- no database, no
 # separate state registry.
@@ -52,24 +52,31 @@ e2e_branch_id() {
 
 # run_id/run_attempt are always passed in explicitly by the caller (typically
 # GITHUB_RUN_ID/GITHUB_RUN_ATTEMPT) rather than read from the environment
-# here, so this file behaves identically in CI and local dev/test.
+# here, so this file behaves identically in CI and local dev/test. An optional
+# shard identifier (e.g. "1/2") appends a sanitized "-shard-<id>" segment so
+# parallel shards of the same provider run never collide on the same branch,
+# while staying under the same e2e/pr/<n>/ or e2e/branch/<id>/ cleanup prefix.
 e2e_run_suffix() {
-    local run_id="$1" run_attempt="$2"
-    echo "run-${run_id}-${run_attempt}"
+    local run_id="$1" run_attempt="$2" shard="${3:-}"
+    if [ -n "$shard" ]; then
+        echo "run-${run_id}-${run_attempt}-shard-$(e2e_sanitize "$shard")"
+    else
+        echo "run-${run_id}-${run_attempt}"
+    fi
 }
 
 e2e_pr_namespace() {
-    local pr_number="$1" provider="$2" run_id="$3" run_attempt="$4"
-    echo "e2e/pr/${pr_number}/${provider}/$(e2e_run_suffix "$run_id" "$run_attempt")"
+    local pr_number="$1" provider="$2" run_id="$3" run_attempt="$4" shard="${5:-}"
+    echo "e2e/pr/${pr_number}/${provider}/$(e2e_run_suffix "$run_id" "$run_attempt" "$shard")"
 }
 
 e2e_branch_namespace() {
-    local branch_name="$1" provider="$2" run_id="$3" run_attempt="$4"
-    echo "e2e/branch/$(e2e_branch_id "$branch_name")/${provider}/$(e2e_run_suffix "$run_id" "$run_attempt")"
+    local branch_name="$1" provider="$2" run_id="$3" run_attempt="$4" shard="${5:-}"
+    echo "e2e/branch/$(e2e_branch_id "$branch_name")/${provider}/$(e2e_run_suffix "$run_id" "$run_attempt" "$shard")"
 }
 
 # Prefixes used by cleanup layers to sweep a whole namespace (every
-# provider, every run) rather than one run's single branch.
+# provider, every run, every shard) rather than one run's single branch.
 e2e_pr_prefix() {
     local pr_number="$1"
     echo "e2e/pr/${pr_number}/"
@@ -83,11 +90,11 @@ e2e_branch_prefix() {
 # Single entrypoint e2e-harness.sh's `provision` calls: PR runs take
 # precedence (pr_number set) over branch-only runs (source_branch).
 e2e_test_branch() {
-    local provider="$1" run_id="$2" run_attempt="$3" pr_number="${4:-}" source_branch="${5:-}"
+    local provider="$1" run_id="$2" run_attempt="$3" pr_number="${4:-}" source_branch="${5:-}" shard="${6:-}"
     if [ -n "$pr_number" ]; then
-        e2e_pr_namespace "$pr_number" "$provider" "$run_id" "$run_attempt"
+        e2e_pr_namespace "$pr_number" "$provider" "$run_id" "$run_attempt" "$shard"
     else
         : "${source_branch:?e2e_test_branch: source_branch required when pr_number is empty}"
-        e2e_branch_namespace "$source_branch" "$provider" "$run_id" "$run_attempt"
+        e2e_branch_namespace "$source_branch" "$provider" "$run_id" "$run_attempt" "$shard"
     fi
 }

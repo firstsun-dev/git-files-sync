@@ -10,17 +10,22 @@ set -euo pipefail
 
 provider=""
 tier="auto"
+shard="${E2E_SHARD:-}"
+list_suites=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --provider) provider="$2"; shift 2 ;;
         --provider=*) provider="${1#*=}"; shift ;;
         --tier) tier="$2"; shift 2 ;;
         --tier=*) tier="${1#*=}"; shift ;;
+        --shard) shard="$2"; shift 2 ;;
+        --shard=*) shard="${1#*=}"; shift ;;
+        --list-suites) list_suites=1; shift ;;
         *) shift ;;
     esac
 done
 if [ -z "$provider" ]; then
-    echo "Usage: pnpm run test:e2e -- --provider <github|gitlab|gitea>" >&2
+    echo "Usage: pnpm run test:e2e -- --provider <github|gitlab|gitea> [--tier core|full|auto] [--shard <index>/<total>] [--list-suites]" >&2
     exit 1
 fi
 
@@ -38,48 +43,26 @@ if [ "$tier" != "core" ] && [ "$tier" != "full" ]; then
     exit 1
 fi
 
-export E2E_PROVIDER="$provider"
-export E2E_TIER="$tier"
-created_workdir=0
-if [ -z "${E2E_WORKDIR:-}" ]; then
-    E2E_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/gfs-e2e-${provider}.XXXXXX")
-    created_workdir=1
-fi
-export E2E_WORKDIR
-
-cleanup() {
-    scripts/e2e-harness.sh cleanup || true
-    if [ "$created_workdir" -eq 1 ] \
-        && [[ ! "${E2E_KEEP_BRANCH:-}" =~ ^(1|true)$ ]]; then
-        case "$E2E_WORKDIR" in
-            "${TMPDIR:-/tmp}/gfs-e2e-${provider}."*) rm -rf -- "$E2E_WORKDIR" ;;
-        esac
+shard_index=0
+shard_total=0
+if [ -n "$shard" ]; then
+    if [[ ! "$shard" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+        echo "Invalid E2E shard: $shard (expected <index>/<total>, e.g. 1/2)" >&2
+        exit 1
     fi
-}
-trap cleanup EXIT
-
-reset_retry_state() {
-    local repo_dir="$E2E_WORKDIR/repo"
-    rm -rf -- "$repo_dir"
-    rm -f -- "$E2E_WORKDIR/e2e.env" "$E2E_WORKDIR/e2e.secrets.env"
-    echo "[run-e2e] Reset local state for retry attempt" >&2
-}
-
-reset_retry_state
-
-scripts/e2e-harness.sh provision
-# Credentials/run-state provision resolved (E2E_TEST_BRANCH, E2E_RUNTIME_DIR,
-# and -- gitea only -- the generated container token) live in $E2E_WORKDIR,
-# written by a separate child process; load them into this shell before the
-# vitest step needs them.
-# shellcheck disable=SC1091
-set -a; source "$E2E_WORKDIR/e2e.env"; [ -f "$E2E_WORKDIR/e2e.secrets.env" ] && source "$E2E_WORKDIR/e2e.secrets.env"; set +a
-
-scripts/e2e-harness.sh seed
+    shard_index="${shard%/*}"
+    shard_total="${shard#*/}"
+    if (( shard_index < 1 || shard_index > shard_total )); then
+        echo "Invalid E2E shard: $shard (index must be between 1 and total)" >&2
+        exit 1
+    fi
+fi
 
 # Suite manifest: scripts/e2e-suites.txt (single source of truth). ${provider}
 # expands to the active provider's contract suite; the rest are shared suites.
 # `|| [ -n "$line" ]` keeps the last line even without a trailing newline.
+# Validated before provisioning so manifest/shard errors fail immediately
+# without allocating remote branches or containers.
 PROVIDERS=(github gitlab gitea)
 manifest_has_dynamic=0
 SHARED_SUITES=()
@@ -138,12 +121,79 @@ if [ "${#unregistered[@]}" -gt 0 ]; then
     exit 1
 fi
 
-echo "[run-e2e] tier=$E2E_TIER provider=$E2E_PROVIDER" >&2
-echo "[run-e2e] running suites: ${SUITES[*]}" >&2
+# Deterministic round-robin sharding over the full manifest list so every suite
+# runs in exactly one shard, newly registered suites are automatically assigned
+# without touching ci.yml, and 1/2 + 2/2 stay balanced in wall-clock time.
+SELECTED_SUITES=()
+if [ -n "$shard" ]; then
+    for idx in "${!SUITES[@]}"; do
+        if (( idx % shard_total == shard_index - 1 )); then
+            SELECTED_SUITES+=("${SUITES[$idx]}")
+        fi
+    done
+    if [ "${#SELECTED_SUITES[@]}" -eq 0 ]; then
+        echo "No E2E suites assigned to shard $shard (total suites: ${#SUITES[@]})" >&2
+        exit 1
+    fi
+else
+    SELECTED_SUITES=("${SUITES[@]}")
+fi
+
+if [ "$list_suites" -eq 1 ]; then
+    printf '%s\n' "${SELECTED_SUITES[@]}"
+    exit 0
+fi
+
+export E2E_PROVIDER="$provider"
+export E2E_TIER="$tier"
+if [ -n "$shard" ]; then
+    export E2E_SHARD="$shard"
+else
+    unset E2E_SHARD
+fi
+created_workdir=0
+if [ -z "${E2E_WORKDIR:-}" ]; then
+    E2E_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/gfs-e2e-${provider}.XXXXXX")
+    created_workdir=1
+fi
+export E2E_WORKDIR
+
+cleanup() {
+    scripts/e2e-harness.sh cleanup || true
+    if [ "$created_workdir" -eq 1 ] \
+        && [[ ! "${E2E_KEEP_BRANCH:-}" =~ ^(1|true)$ ]]; then
+        case "$E2E_WORKDIR" in
+            "${TMPDIR:-/tmp}/gfs-e2e-${provider}."*) rm -rf -- "$E2E_WORKDIR" ;;
+        esac
+    fi
+}
+trap cleanup EXIT
+
+reset_retry_state() {
+    local repo_dir="$E2E_WORKDIR/repo"
+    rm -rf -- "$repo_dir"
+    rm -f -- "$E2E_WORKDIR/e2e.env" "$E2E_WORKDIR/e2e.secrets.env"
+    echo "[run-e2e] Reset local state for retry attempt" >&2
+}
+
+reset_retry_state
+
+scripts/e2e-harness.sh provision
+# Credentials/run-state provision resolved (E2E_TEST_BRANCH, and -- gitea
+# only -- the generated container token) live in $E2E_WORKDIR, written by a
+# separate child process; load them into this shell before the vitest step
+# needs them.
+# shellcheck disable=SC1091
+set -a; source "$E2E_WORKDIR/e2e.env"; [ -f "$E2E_WORKDIR/e2e.secrets.env" ] && source "$E2E_WORKDIR/e2e.secrets.env"; set +a
+
+scripts/e2e-harness.sh seed
+
+echo "[run-e2e] tier=$E2E_TIER provider=$E2E_PROVIDER shard=${E2E_SHARD:-all}" >&2
+echo "[run-e2e] running suites: ${SELECTED_SUITES[*]}" >&2
 
 # vitest.e2e.config.ts's `include` matches every e2e-tests/provider/suites/*.e2e.test.ts, so
 # the other two providers' suites would also try to run (and fail on missing
 # credentials) if not explicitly limited to this list. source-control-flows
 # gates its Extended scenarios to GitHub only (and 1000-file stress to
 # E2E_STRESS=1) in-file.
-pnpm exec vitest run -c vitest.e2e.config.ts "${SUITES[@]}"
+pnpm exec vitest run -c vitest.e2e.config.ts "${SELECTED_SUITES[@]}"
