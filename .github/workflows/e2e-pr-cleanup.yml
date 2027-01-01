@@ -9,7 +9,7 @@ name: E2E PR cleanup
 # the checkout step below: no `ref:` override, so it resolves to the base
 # branch/trusted commit that triggered the event, never the PR head).
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- intentional: deletes e2e/pr/<number>/** sandbox branches on PR close using trusted base-branch checkout (never checks out or executes PR head)
     types: [closed]
 
 permissions:
@@ -43,7 +43,9 @@ jobs:
       # this pull_request_target event, which is the base branch, not the
       # PR head. This is the trust boundary: only ever this repo's own
       # scripts run, never anything from the PR being closed.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Delete e2e/pr/${{ github.event.pull_request.number }}/** namespace
         env:
