@@ -32,7 +32,7 @@ jobs:
         # is torn down per-run by scripts/e2e-harness.sh cleanup.
         provider: [github, gitlab]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

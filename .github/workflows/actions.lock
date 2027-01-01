@@ -4,25 +4,25 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/ci.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'actions/download-artifact@v8'
-        - 'actions/setup-node@v6'
+        - 'actions/setup-node@v7'
         - 'actions/upload-artifact@v7'
         - 'dorny/paths-filter@v4'
         - 'nick-fields/retry@v4'
         - 'pnpm/action-setup@v6'
     '.github/workflows/e2e-branch-cleanup.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
     '.github/workflows/e2e-janitor.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
     '.github/workflows/e2e-pr-cleanup.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
     '.github/workflows/release-build.yml': []
     '.github/workflows/workflow-supply-chain.yml': []
 dependencies:
-    'actions/checkout@v6':
-        ref: 'v6'
-        commit: 'sha1-d23441a48e516b6c34aea4fa41551a30e30af803'
+    'actions/checkout@v7':
+        ref: 'v7'
+        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
     'actions/download-artifact@v8':
@@ -30,9 +30,9 @@ dependencies:
         commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
         owner_id: 44036562
         repo_id: 192626254
-    'actions/setup-node@v6':
-        ref: 'v6'
-        commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
+    'actions/setup-node@v7':
+        ref: 'v7'
+        commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         owner_id: 44036562
         repo_id: 189476904
     'actions/upload-artifact@v7':

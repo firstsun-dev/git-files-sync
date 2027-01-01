@@ -43,7 +43,7 @@ jobs:
       # this pull_request_target event, which is the base branch, not the
       # PR head. This is the trust boundary: only ever this repo's own
       # scripts run, never anything from the PR being closed.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
