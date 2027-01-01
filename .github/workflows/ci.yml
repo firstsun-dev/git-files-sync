@@ -234,11 +234,14 @@ jobs:
   # ── Integration check: real-provider E2E ────────────────────────────────────
 
   # Credentialed provider E2E: GitHub and GitLab remain on the self-hosted
-  # fleet. Fork PRs are rejected at job level before one can claim a runner.
-  # docs/testing/real-provider-e2e.md). It starts as soon as `changes` resolves
-  # (no preflight/E2E-gate dependency any more), then provider legs run in
-  # parallel. `fail-fast: false` so one provider failure doesn't cancel the
-  # others.
+  # fleet. Fork PRs and Dependabot PRs are rejected at job level before one can
+  # claim a runner (GitHub withholds Actions secrets like E2E_GITHUB_TOKEN /
+  # E2E_GITLAB_TOKEN from Dependabot pull_request events; secretless gitea-e2e
+  # and fast checks still run on those PRs, and push to main runs full E2E
+  # after merge). See docs/testing/real-provider-e2e.md. It starts as soon as
+  # `changes` resolves (no preflight/E2E-gate dependency any more), then
+  # provider legs run in parallel. `fail-fast: false` so one provider failure
+  # doesn't cancel the others.
   provider-e2e:
     name: CI / Provider E2E / ${{ matrix.label }}
     needs: [changes]
@@ -267,7 +270,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule') &&
       (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]')) &&
       (github.event_name != 'workflow_dispatch' ||
       github.event.inputs.provider == 'all' ||
       github.event.inputs.provider == 'github' ||
@@ -441,13 +446,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Aggregate validation results
+        env:
+          RESULT_LINT: ${{ needs.lint.result }}
+          RESULT_UNIT_TEST: ${{ needs.unit-test.result }}
+          RESULT_BUILD: ${{ needs.build.result }}
+          RESULT_GITEA_E2E: ${{ needs.gitea-e2e.result }}
+          RESULT_PROVIDER_E2E: ${{ needs.provider-e2e.result }}
         run: |
           fail=0
-          for r in "${{ needs.lint.result }}" "${{ needs.unit-test.result }}" "${{ needs.build.result }}" "${{ needs.gitea-e2e.result }}" "${{ needs.provider-e2e.result }}"; do
-            echo "result: $r"
-            case "$r" in
-              success|skipped) ;;
-              *) echo "::error::validation job reported '$r' -- blocking merge/release."; fail=1 ;;
+          for entry in \
+            "lint:${RESULT_LINT}:required" \
+            "unit-test:${RESULT_UNIT_TEST}:required" \
+            "build:${RESULT_BUILD}:required" \
+            "gitea-e2e:${RESULT_GITEA_E2E}:skippable" \
+            "provider-e2e:${RESULT_PROVIDER_E2E}:skippable"; do
+            IFS=: read -r job result mode <<< "$entry"
+            echo "${job}: ${result} (${mode})"
+            case "${mode}:${result}" in
+              required:success|skippable:success|skippable:skipped) ;;
+              *) echo "::error::validation job '${job}' reported '${result}' -- blocking merge/release."; fail=1 ;;
             esac
           done
           exit "$fail"

@@ -288,8 +288,12 @@ above for what each does and why:
 | `E2E_GITLAB_PROJECT_ID` | secret (not a variable — it's treated as sensitive here) |
 | `E2E_GITLAB_TOKEN` | secret |
 
-**Fork PRs** only run the Gitea job on `ubuntu-latest`. The credentialed GitHub/GitLab job is
-rejected at job level, so untrusted code is never scheduled on the self-hosted runner fleet.
+**Fork and Dependabot PRs** only run the Gitea job on `ubuntu-latest` (alongside lint, unit
+tests, build, and supply-chain checks). The credentialed GitHub/GitLab job is rejected at job
+level, so untrusted fork code is never scheduled on the self-hosted runner fleet and Dependabot
+PRs — which do not receive repository Actions secrets (`E2E_GITHUB_TOKEN`, `E2E_GITLAB_TOKEN`) —
+skip credentialed E2E cleanly instead of failing on missing tokens. Once merged, the `push` to
+`main` runs full credentialed E2E when E2E-relevant paths changed.
 
 **Missing credentials are always a hard failure**, never a silent skip, for any cell that
 actually runs (`scripts/e2e-harness.sh`'s `normalize_env`/`: "${VAR:?...}"` checks required env
@@ -307,10 +311,11 @@ build ────────────────────────�
 ```
 
 All five validation jobs start in parallel; a lint/unit/build error now surfaces in <1-2 min
-instead of after the real-provider matrix. `CI / Required Checks` runs with `if: always()` and
-passes only when every validation job reports `success` or `skipped`. A fork-gated-off
-`provider-e2e` leg is skipped at the *job* level (the fork-PR check is a job-level `if:`, evaluated
-before any step runs), so its result is `skipped`. A path-filtered-out leg is likewise a job-level
+instead of after the real-provider matrix. `CI / Required Checks` runs with `if: always() &&
+!cancelled()`, requires `success` for core checks (`lint`, `unit-test`, `build`), and accepts
+`success` or `skipped` for conditionally gated E2E jobs (`gitea-e2e`, `provider-e2e`). A fork- or
+Dependabot-gated-off `provider-e2e` leg is skipped at the *job* level (checked before any step or
+runner allocation), so its result is `skipped`. A path-filtered-out leg is likewise a job-level
 skip. Separately, `workflow_dispatch`'s single-provider selection uses a *step*-level gate (the
 "Determine whether this provider leg should run" step), so a leg excluded that way still reports
 `success` for the job, just with its individual steps skipped. Both outcomes are accepted by the
