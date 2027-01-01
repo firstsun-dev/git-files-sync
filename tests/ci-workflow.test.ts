@@ -1,6 +1,6 @@
 // CI contract tests run in Node and intentionally inspect the committed workflow file.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
@@ -305,5 +305,84 @@ describe('E2E scanner-boundary contracts (e2e-tests/provider, no runtime generat
         expect(syncManagerE2eSuite).toContain('actionService.deleteRemote(');
         expect(syncManagerE2eSuite).toContain("from '../../../src/logic/source-control/SourceControlActionService'");
         expect(syncManagerE2eSuite).toContain("from '../../../src/logic/sync/SyncWorkspace'");
+    });
+});
+
+describe('GitHub Actions supply-chain contracts', () => {
+    const workflowFiles = readdirSync('.github/workflows')
+        .filter((file) => file.endsWith('.yml') || file.endsWith('.yaml'))
+        .sort();
+    const actionsLock = readFileSync('.github/workflows/actions.lock', 'utf8');
+    const dependabotConfig = readFileSync('.github/dependabot.yml', 'utf8');
+    const supplyChainWorkflow = readFileSync('.github/workflows/workflow-supply-chain.yml', 'utf8');
+    const releaseBuildWorkflow = readFileSync('.github/workflows/release-build.yml', 'utf8');
+
+    it('pins all external workflow actions to major version tags backed by actions.lock', () => {
+        const externalRefs = new Set<string>();
+        const majorTagPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s@]+)?@v[0-9]+$/;
+
+        for (const file of workflowFiles) {
+            const relPath = `.github/workflows/${file}`;
+            expect(actionsLock).toContain(`'${relPath}':`);
+
+            const content = readFileSync(relPath, 'utf8');
+            for (const match of content.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)) {
+                const ref = match[1];
+                if (!ref || ref.includes('/.github/workflows/')) {
+                    continue;
+                }
+                expect(ref, `${relPath} uses non-major action ref ${ref}`).toMatch(majorTagPattern);
+                externalRefs.add(ref);
+            }
+        }
+
+        expect(externalRefs.size).toBeGreaterThanOrEqual(7);
+        for (const ref of externalRefs) {
+            expect(actionsLock).toContain(`'${ref}':`);
+        }
+    });
+
+    it('pins all remote reusable workflows to full 40-char commit SHAs', () => {
+        const reusableRefs: Array<{ file: string; ref: string }> = [];
+        const fullShaReusablePattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/\.github\/workflows\/[^\s@/]+\.ya?ml@[0-9a-f]{40}$/;
+
+        for (const file of workflowFiles) {
+            const relPath = `.github/workflows/${file}`;
+            const content = readFileSync(relPath, 'utf8');
+            for (const match of content.matchAll(/^\s*uses:\s*([^\s#]+)/gm)) {
+                const ref = match[1];
+                if (!ref || !ref.includes('/.github/workflows/')) {
+                    continue;
+                }
+                expect(ref, `${relPath} must pin reusable workflow to a full 40-char SHA`).toMatch(fullShaReusablePattern);
+                reusableRefs.push({ file, ref });
+            }
+        }
+
+        expect(reusableRefs.length).toBeGreaterThanOrEqual(2);
+        expect(releaseBuildWorkflow).toMatch(
+            /uses:\s*firstsun-dev\/\.github\/\.github\/workflows\/obsidian-plugin-release-build\.yml@[0-9a-f]{40}/,
+        );
+        expect(supplyChainWorkflow).toMatch(
+            /uses:\s*firstsun-dev\/\.github\/\.github\/workflows\/_workflow-supply-chain\.yml@[0-9a-f]{40}/,
+        );
+    });
+
+    it('configures Dependabot weekly github-actions updates with a 7-day cooldown', () => {
+        expect(dependabotConfig).toMatch(/package-ecosystem:\s*["']?github-actions["']?/);
+        expect(dependabotConfig).toMatch(/interval:\s*["']?weekly["']?/);
+        expect(dependabotConfig).toContain('cooldown:');
+        expect(dependabotConfig).toMatch(/default-days:\s*7/);
+    });
+
+    it('keeps ci.yml workflow-level permissions least-privilege and grants pull-requests: read to changes', () => {
+        const permissionsBlock = workflow.slice(workflow.indexOf('permissions:'), workflow.indexOf('\non:'));
+        expect(permissionsBlock).toContain('contents: read');
+        expect(permissionsBlock).not.toContain(': write');
+
+        const changesStart = workflow.indexOf('  changes:');
+        const giteaStart = workflow.indexOf('  gitea-e2e:', changesStart);
+        const changesJob = workflow.slice(changesStart, giteaStart);
+        expect(changesJob).toMatch(/permissions:\n\s+contents: read\n\s+pull-requests: read/);
     });
 });
