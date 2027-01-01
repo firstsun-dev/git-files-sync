@@ -46,14 +46,26 @@ describe('CI workflow contracts', () => {
         expect(workflow).not.toContain('Gitea E2E is disabled in CI');
     });
 
-    it('keeps credentialed providers on self-hosted runners away from fork PRs', () => {
-        expect(workflow).toContain('provider: github');
-        expect(workflow).toContain("shard: '1/2'");
-        expect(workflow).toContain("shard: '2/2'");
-        expect(workflow).toContain('provider: gitlab');
-        expect(workflow).toContain('max-parallel: 3');
-        expect(workflow).toContain("github.event_name != 'pull_request'");
-        expect(workflow).toContain('github.event.pull_request.head.repo.full_name == github.repository');
+    it('keeps credentialed providers on self-hosted runners away from fork and Dependabot PRs', () => {
+        const providerStart = workflow.indexOf('  provider-e2e:');
+        const finalGateStart = workflow.indexOf('  # ── Final gate', providerStart);
+        const providerJob = workflow.slice(providerStart, finalGateStart);
+        const giteaStart = workflow.indexOf('  gitea-e2e:');
+        const lintStart = workflow.indexOf('  lint:', giteaStart);
+        const giteaJob = workflow.slice(giteaStart, lintStart);
+
+        expect(providerJob).toContain('provider: github');
+        expect(providerJob).toContain("shard: '1/2'");
+        expect(providerJob).toContain("shard: '2/2'");
+        expect(providerJob).toContain('provider: gitlab');
+        expect(providerJob).toContain('max-parallel: 3');
+        expect(providerJob).toContain("github.event_name != 'pull_request'");
+        expect(providerJob).toContain('github.event.pull_request.head.repo.full_name == github.repository');
+        expect(providerJob).toContain("github.actor != 'dependabot[bot]'");
+        expect(providerJob).toContain("github.event.pull_request.user.login != 'dependabot[bot]'");
+
+        // Secretless Gitea E2E and fast checks remain enabled on Dependabot PRs.
+        expect(giteaJob).not.toContain('dependabot[bot]');
     });
 
     it('applies the e2e-relevant path filter on main pushes while keeping schedule and workflow_dispatch unconditional', () => {
@@ -225,6 +237,47 @@ describe('CI workflow contracts', () => {
         expect(workflow).toContain('needs: [required-checks]');
         expect(workflow).not.toContain('run-ci=false');
         expect(workflow).not.toContain('needs.e2e-gate.outputs.run-ci');
+    });
+
+    it('passes required-checks when provider-e2e is skipped while failing on core check skips or failures', () => {
+        const requiredStart = workflow.indexOf('  required-checks:');
+        const releaseStart = workflow.indexOf('  # ── Release', requiredStart);
+        const requiredJob = workflow.slice(requiredStart, releaseStart);
+
+        const runMatch = requiredJob.match(/run:\s*\|\n([\s\S]+)$/);
+        const scriptBlock = runMatch?.[1];
+        expect(scriptBlock).toBeDefined();
+        const script = (scriptBlock ?? '').replace(/^ {10}/gm, '');
+
+        const runAggregate = (envOverrides: Record<string, string>): number => {
+            try {
+                execFileSync('bash', ['-c', script], {
+                    env: {
+                        PATH: process.env.PATH ?? '',
+                        RESULT_LINT: 'success',
+                        RESULT_UNIT_TEST: 'success',
+                        RESULT_BUILD: 'success',
+                        RESULT_GITEA_E2E: 'success',
+                        RESULT_PROVIDER_E2E: 'success',
+                        ...envOverrides,
+                    },
+                    stdio: 'pipe',
+                });
+                return 0;
+            } catch (err) {
+                return (err as { status?: number }).status ?? 1;
+            }
+        };
+
+        expect(runAggregate({})).toBe(0);
+        expect(runAggregate({ RESULT_PROVIDER_E2E: 'skipped' })).toBe(0);
+        expect(runAggregate({ RESULT_GITEA_E2E: 'skipped', RESULT_PROVIDER_E2E: 'skipped' })).toBe(0);
+        expect(runAggregate({ RESULT_PROVIDER_E2E: 'failure' })).toBe(1);
+        expect(runAggregate({ RESULT_PROVIDER_E2E: 'cancelled' })).toBe(1);
+        expect(runAggregate({ RESULT_GITEA_E2E: 'failure' })).toBe(1);
+        expect(runAggregate({ RESULT_LINT: 'skipped' })).toBe(1);
+        expect(runAggregate({ RESULT_UNIT_TEST: 'failure' })).toBe(1);
+        expect(runAggregate({ RESULT_BUILD: 'skipped' })).toBe(1);
     });
 });
 
