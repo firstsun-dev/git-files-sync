@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    uses: firstsun-dev/.github/.github/workflows/obsidian-plugin-release-build.yml@main
+    uses: firstsun-dev/.github/.github/workflows/obsidian-plugin-release-build.yml@1452ba54db0588fd8ae0c9c1936c0465e961e4ad # v2.11.0
     with:
       plugin-id: "git-file-sync"
     secrets:

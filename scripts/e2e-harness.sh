@@ -87,15 +87,15 @@ git_network() {
 
 # --- credential-sensitive helpers -------------------------------------------
 
-# Generates a throwaway GIT_ASKPASS helper under $RUNNER_TEMP (falls back to
-# $workdir locally) and exports GIT_ASKPASS/GIT_TERMINAL_PROMPT for every git
-# invocation from here on. Never persists the token anywhere else: no
-# credential.helper, no token in the remote URL, no token in .git/config.
+# Generates a throwaway GIT_ASKPASS helper under $workdir (which CI pins under
+# $RUNNER_TEMP per run/attempt/provider/shard, and local dev scopes via mktemp)
+# and exports GIT_ASKPASS/GIT_TERMINAL_PROMPT for every git invocation from
+# here on. Never persists the token anywhere else: no credential.helper, no
+# token in the remote URL, no token in .git/config.
 setup_askpass() {
     : "${E2E_GIT_USERNAME:?E2E_GIT_USERNAME must be set}"
     : "${E2E_GIT_TOKEN:?E2E_GIT_TOKEN must be set}"
-    local askpass_dir="${RUNNER_TEMP:-$workdir}"
-    local askpass_path="$askpass_dir/e2e-git-askpass.sh"
+    local askpass_path="$workdir/e2e-git-askpass.sh"
     set +x
     {
         printf '#!/bin/sh\n'
@@ -160,17 +160,18 @@ normalize_env() {
 # --- git-protocol branch lifecycle ------------------------------------------
 
 # Delegates to scripts/e2e-namespace.sh (see its header) for the canonical
-# e2e/pr/<n>/<provider>/run-<id>-<attempt> or
-# e2e/branch/<id>/<provider>/run-<id>-<attempt> name. run_id/run_attempt fall
-# back to date+pid locally (never reused across invocations), matching every
-# other per-run identity CI supplies for free but local dev doesn't.
+# e2e/pr/<n>/<provider>/run-<id>-<attempt>[-shard-<shard>] or
+# e2e/branch/<id>/<provider>/run-<id>-<attempt>[-shard-<shard>] name.
+# run_id/run_attempt fall back to date+pid locally (never reused across
+# invocations), matching every other per-run identity CI supplies for free but
+# local dev doesn't.
 namespace() {
     local run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}"
     if [ -z "$run_id" ]; then
         run_id="local-$(date +%s)-$$"
         run_attempt="1"
     fi
-    e2e_test_branch "$provider" "$run_id" "$run_attempt" "${E2E_PR_NUMBER:-}" "${E2E_SOURCE_BRANCH:-}"
+    e2e_test_branch "$provider" "$run_id" "$run_attempt" "${E2E_PR_NUMBER:-}" "${E2E_SOURCE_BRANCH:-}" "${E2E_SHARD:-}"
 }
 
 clone_dir() { echo "$workdir/repo"; }

@@ -1,5 +1,6 @@
 // CI contract tests run in Node and intentionally inspect the committed workflow file.
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
@@ -46,9 +47,133 @@ describe('CI workflow contracts', () => {
     });
 
     it('keeps credentialed providers on self-hosted runners away from fork PRs', () => {
-        expect(workflow).toContain('provider: [github, gitlab]');
+        expect(workflow).toContain('provider: github');
+        expect(workflow).toContain("shard: '1/2'");
+        expect(workflow).toContain("shard: '2/2'");
+        expect(workflow).toContain('provider: gitlab');
+        expect(workflow).toContain('max-parallel: 3');
         expect(workflow).toContain("github.event_name != 'pull_request'");
         expect(workflow).toContain('github.event.pull_request.head.repo.full_name == github.repository');
+    });
+
+    it('applies the e2e-relevant path filter on main pushes while keeping schedule and workflow_dispatch unconditional', () => {
+        const giteaStart = workflow.indexOf('  gitea-e2e:');
+        const lintStart = workflow.indexOf('  lint:', giteaStart);
+        const giteaJob = workflow.slice(giteaStart, lintStart);
+
+        const providerStart = workflow.indexOf('  provider-e2e:');
+        const finalGateStart = workflow.indexOf('  # ── Final gate', providerStart);
+        const providerJob = workflow.slice(providerStart, finalGateStart);
+
+        for (const job of [giteaJob, providerJob]) {
+            expect(job).toContain("needs.changes.outputs.e2e-relevant == 'true'");
+            expect(job).toContain("github.event_name == 'schedule'");
+            expect(job).toContain("github.event_name == 'workflow_dispatch'");
+            expect(job).not.toContain("github.ref == 'refs/heads/main'");
+        }
+    });
+
+    it('runs pnpm run build only once in the build job and reuses its artifact in package', () => {
+        const unitTestStart = workflow.indexOf('  unit-test:');
+        const buildStart = workflow.indexOf('  build:', unitTestStart);
+        const integrationStart = workflow.indexOf('  # ── Integration check:', buildStart);
+        const packageStart = workflow.indexOf('  package:');
+        const releaseMetadataStart = workflow.indexOf('  release-metadata:', packageStart);
+
+        const unitTestJob = workflow.slice(unitTestStart, buildStart);
+        const buildJob = workflow.slice(buildStart, integrationStart);
+        const packageJob = workflow.slice(packageStart, releaseMetadataStart);
+
+        expect(unitTestJob).not.toContain('pnpm run build');
+        expect(buildJob).toContain('pnpm run build');
+        expect(buildJob).toContain('artifact-name: ${{ steps.artifact.outputs.name }}');
+        expect(packageJob).not.toContain('pnpm run build');
+        expect(packageJob).toContain('actions/download-artifact@');
+        expect(packageJob).toContain('name: ${{ needs.build.outputs.artifact-name }}');
+    });
+
+    it('isolates parallel GitHub E2E shards across concurrency, workdirs, pnpm stores, and branch namespaces', () => {
+        const providerStart = workflow.indexOf('  provider-e2e:');
+        const finalGateStart = workflow.indexOf('  # ── Final gate', providerStart);
+        const providerJob = workflow.slice(providerStart, finalGateStart);
+
+        expect(providerJob).toContain("format('provider-e2e-{0}-{1}-{2}', matrix.provider, matrix.shard_id, github.run_id)");
+        expect(providerJob).toContain('/${{ matrix.provider }}/${{ matrix.shard_id }}');
+        expect(providerJob).toContain('pnpm-store-${{ matrix.provider }}-${{ matrix.shard_id }}');
+        expect(providerJob).toContain('--shard "${{ matrix.shard }}"');
+
+        const output = execFileSync(
+            'bash',
+            [
+                '-c',
+                [
+                    'source scripts/e2e-namespace.sh',
+                    'echo "PR_PREFIX=$(e2e_pr_prefix 173)"',
+                    'echo "PR_S1=$(e2e_test_branch github 999 1 173 \'\' \'1/2\')"',
+                    'echo "PR_S2=$(e2e_test_branch github 999 1 173 \'\' \'2/2\')"',
+                    'echo "PR_GL=$(e2e_test_branch gitlab 999 1 173 \'\' \'\')"',
+                    'echo "BR_PREFIX=$(e2e_branch_prefix main)"',
+                    'echo "BR_S1=$(e2e_test_branch github 999 1 \'\' main \'1/2\')"',
+                    'echo "BR_S2=$(e2e_test_branch github 999 1 \'\' main \'2/2\')"',
+                ].join(' && '),
+            ],
+            { encoding: 'utf8' },
+        );
+        const env = new Map<string, string>(
+            output.trim().split('\n').map((line) => {
+                const idx = line.indexOf('=');
+                return [line.slice(0, idx), line.slice(idx + 1)] as const;
+            }),
+        );
+        const get = (key: string): string => env.get(key) ?? '';
+
+        const prPrefix = get('PR_PREFIX');
+        const prS1 = get('PR_S1');
+        const prS2 = get('PR_S2');
+        const prGl = get('PR_GL');
+        const brPrefix = get('BR_PREFIX');
+        const brS1 = get('BR_S1');
+        const brS2 = get('BR_S2');
+
+        expect(prS1).toBe('e2e/pr/173/github/run-999-1-shard-1-2');
+        expect(prS2).toBe('e2e/pr/173/github/run-999-1-shard-2-2');
+        expect(prGl).toBe('e2e/pr/173/gitlab/run-999-1');
+        expect(prS1).not.toBe(prS2);
+        expect(prPrefix).toBe('e2e/pr/173/');
+        expect(prS1.startsWith(prPrefix)).toBe(true);
+        expect(prS2.startsWith(prPrefix)).toBe(true);
+        expect(brPrefix).toMatch(/^e2e\/branch\/main-[0-9a-f]{8}\/$/);
+        expect(brS1).not.toBe(brS2);
+        expect(brS1.startsWith(brPrefix)).toBe(true);
+        expect(brS2.startsWith(brPrefix)).toBe(true);
+    });
+
+    it('partitions E2E suites cleanly across shards without dropping or duplicating suites', () => {
+        const listSuites = (extraArgs: string[]): string[] =>
+            execFileSync('bash', ['scripts/run-e2e.sh', '--provider', 'github', '--list-suites', ...extraArgs], {
+                encoding: 'utf8',
+            })
+                .trim()
+                .split('\n')
+                .filter(Boolean);
+
+        const allSuites = listSuites([]);
+        const shard1 = listSuites(['--shard', '1/2']);
+        const shard2 = listSuites(['--shard', '2/2']);
+
+        expect(allSuites.length).toBeGreaterThanOrEqual(5);
+        expect(shard1.length).toBeGreaterThan(0);
+        expect(shard2.length).toBeGreaterThan(0);
+        expect(shard1.filter((suite) => shard2.includes(suite))).toEqual([]);
+        expect([...shard1, ...shard2].sort()).toEqual([...allSuites].sort());
+
+        for (const invalidShard of ['0/2', '3/2', 'invalid']) {
+            expect(() =>
+                execFileSync('bash', ['scripts/run-e2e.sh', '--provider', 'github', '--list-suites', '--shard', invalidShard], {
+                    stdio: 'pipe',
+                }),
+            ).toThrow();
+        }
     });
 
     it('allocates an isolated concurrency identity to manual and scheduled runs', () => {
@@ -180,5 +305,84 @@ describe('E2E scanner-boundary contracts (e2e-tests/provider, no runtime generat
         expect(syncManagerE2eSuite).toContain('actionService.deleteRemote(');
         expect(syncManagerE2eSuite).toContain("from '../../../src/logic/source-control/SourceControlActionService'");
         expect(syncManagerE2eSuite).toContain("from '../../../src/logic/sync/SyncWorkspace'");
+    });
+});
+
+describe('GitHub Actions supply-chain contracts', () => {
+    const workflowFiles = readdirSync('.github/workflows')
+        .filter((file) => file.endsWith('.yml') || file.endsWith('.yaml'))
+        .sort();
+    const actionsLock = readFileSync('.github/workflows/actions.lock', 'utf8');
+    const dependabotConfig = readFileSync('.github/dependabot.yml', 'utf8');
+    const supplyChainWorkflow = readFileSync('.github/workflows/workflow-supply-chain.yml', 'utf8');
+    const releaseBuildWorkflow = readFileSync('.github/workflows/release-build.yml', 'utf8');
+
+    it('pins all external workflow actions to major version tags backed by actions.lock', () => {
+        const externalRefs = new Set<string>();
+        const majorTagPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s@]+)?@v[0-9]+$/;
+
+        for (const file of workflowFiles) {
+            const relPath = `.github/workflows/${file}`;
+            expect(actionsLock).toContain(`'${relPath}':`);
+
+            const content = readFileSync(relPath, 'utf8');
+            for (const match of content.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)) {
+                const ref = match[1];
+                if (!ref || ref.includes('/.github/workflows/')) {
+                    continue;
+                }
+                expect(ref, `${relPath} uses non-major action ref ${ref}`).toMatch(majorTagPattern);
+                externalRefs.add(ref);
+            }
+        }
+
+        expect(externalRefs.size).toBeGreaterThanOrEqual(7);
+        for (const ref of externalRefs) {
+            expect(actionsLock).toContain(`'${ref}':`);
+        }
+    });
+
+    it('pins all remote reusable workflows to full 40-char commit SHAs', () => {
+        const reusableRefs: Array<{ file: string; ref: string }> = [];
+        const fullShaReusablePattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/\.github\/workflows\/[^\s@/]+\.ya?ml@[0-9a-f]{40}$/;
+
+        for (const file of workflowFiles) {
+            const relPath = `.github/workflows/${file}`;
+            const content = readFileSync(relPath, 'utf8');
+            for (const match of content.matchAll(/^\s*uses:\s*([^\s#]+)/gm)) {
+                const ref = match[1];
+                if (!ref || !ref.includes('/.github/workflows/')) {
+                    continue;
+                }
+                expect(ref, `${relPath} must pin reusable workflow to a full 40-char SHA`).toMatch(fullShaReusablePattern);
+                reusableRefs.push({ file, ref });
+            }
+        }
+
+        expect(reusableRefs.length).toBeGreaterThanOrEqual(2);
+        expect(releaseBuildWorkflow).toMatch(
+            /uses:\s*firstsun-dev\/\.github\/\.github\/workflows\/obsidian-plugin-release-build\.yml@[0-9a-f]{40}/,
+        );
+        expect(supplyChainWorkflow).toMatch(
+            /uses:\s*firstsun-dev\/\.github\/\.github\/workflows\/_workflow-supply-chain\.yml@[0-9a-f]{40}/,
+        );
+    });
+
+    it('configures Dependabot weekly github-actions updates with a 7-day cooldown', () => {
+        expect(dependabotConfig).toMatch(/package-ecosystem:\s*["']?github-actions["']?/);
+        expect(dependabotConfig).toMatch(/interval:\s*["']?weekly["']?/);
+        expect(dependabotConfig).toContain('cooldown:');
+        expect(dependabotConfig).toMatch(/default-days:\s*7/);
+    });
+
+    it('keeps ci.yml workflow-level permissions least-privilege and grants pull-requests: read to changes', () => {
+        const permissionsBlock = workflow.slice(workflow.indexOf('permissions:'), workflow.indexOf('\non:'));
+        expect(permissionsBlock).toContain('contents: read');
+        expect(permissionsBlock).not.toContain(': write');
+
+        const changesStart = workflow.indexOf('  changes:');
+        const giteaStart = workflow.indexOf('  gitea-e2e:', changesStart);
+        const changesJob = workflow.slice(changesStart, giteaStart);
+        expect(changesJob).toMatch(/permissions:\n\s+contents: read\n\s+pull-requests: read/);
     });
 });
